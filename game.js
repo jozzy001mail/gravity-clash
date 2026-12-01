@@ -11,7 +11,7 @@ const GRAV = 0.55;            // gravity accel per 60fps frame
 const MOVE_SPEED = 4.4;
 const JUMP_SPEED = 13.5;
 const DASH_SPEED = 13;
-const DASH_TIME = 0.16, DASH_CD = 0.7, DASH_IFRAMES = 0.18;
+const DASH_TIME = 0.18, DASH_CD = 0.7, DASH_IFRAMES = 0.18;
 const ROUND_TIME = 60;
 const WINS_NEEDED = 3;
 const AUTO_FLIP_EVERY = 8;    // seconds between automatic gravity flips
@@ -29,9 +29,13 @@ const ATTACKS = {
 };
 
 const DIFFS = {
-  easy:   { tick: 0.38, blockCh: 0.08, flipCh: 0.00, aggro: 0.50, dashCh: 0.10 },
-  normal: { tick: 0.22, blockCh: 0.25, flipCh: 0.15, aggro: 0.75, dashCh: 0.25 },
-  hard:   { tick: 0.13, blockCh: 0.45, flipCh: 0.50, aggro: 0.95, dashCh: 0.45 }
+  // tick: seconds between AI decisions. atkCh: chance to attack when in
+  // range (the rest is retreat/block/wait, so the player gets breathing
+  // room). heavyShare: share of those attacks that are heavy. dmgMul:
+  // damage the AI deals (a learning player should not melt in 14 seconds).
+  easy:   { tick: 0.42, blockCh: 0.08, flipCh: 0.00, aggro: 0.45, dashCh: 0.08, atkCh: 0.50, heavyShare: 0.15, dmgMul: 0.75 },
+  normal: { tick: 0.34, blockCh: 0.20, flipCh: 0.10, aggro: 0.55, dashCh: 0.15, atkCh: 0.62, heavyShare: 0.20, dmgMul: 0.85 },
+  hard:   { tick: 0.14, blockCh: 0.45, flipCh: 0.50, aggro: 0.95, dashCh: 0.45, atkCh: 0.85, heavyShare: 0.30, dmgMul: 1.00 }
 };
 
 // ---------------------------------------------------------------- utils
@@ -127,7 +131,14 @@ window.addEventListener('blur', () => {
   for (const k in keys) keys[k] = false;
   if (Game.state === 'fight') Game.pause(true);
 });
-document.addEventListener('pointerdown', () => { AudioSys.init(); AudioSys.resume(); }, true);
+document.addEventListener('pointerdown', () => {
+  AudioSys.init(); AudioSys.resume();
+  // Grab keyboard focus for the game document: in an iframe host (the
+  // OpenGame preview) Esc/P and the game keys otherwise go to the outer
+  // page and the game never sees them.
+  try { if (canvas.focus) canvas.focus(); } catch (e) {}
+  try { window.focus(); } catch (e) {}
+}, true);
 
 // ---------------------------------------------------------------- fighters
 function makeFighter(cfg) {
@@ -252,6 +263,9 @@ function roundRect(ctx, x, y, w, h, r) {
 
 // ---------------------------------------------------------------- particles
 const particles = [];
+// Dash afterimages: fading silhouettes left behind while dashing, so the
+// dash reads clearly on screen instead of a 0.18s blur.
+const dashGhosts = [];
 function spawnParticles(x, y, n, color, speed, life) {
   for (let i = 0; i < n; i++) {
     if (particles.length > 240) return;
@@ -277,11 +291,38 @@ function drawParticles(ctx) {
   ctx.globalAlpha = 1;
 }
 
+function updateDashGhosts(dt) {
+  for (let i = dashGhosts.length - 1; i >= 0; i--) {
+    dashGhosts[i].life -= dt;
+    if (dashGhosts[i].life <= 0) dashGhosts.splice(i, 1);
+  }
+}
+function drawDashGhosts(ctx) {
+  for (const gh of dashGhosts) {
+    ctx.save();
+    ctx.globalAlpha = 0.35 * clamp(gh.life / gh.maxLife, 0, 1);
+    drawFighter(ctx, { name: '', color: gh.color, dark: gh.dark, glow: gh.glow, crest: gh.crest,
+      x: gh.x, y: gh.y, facing: gh.facing, hp: 100, meter: 0, wins: 0, grounded: true,
+      blocking: false, state: 'dash', stateT: 0, walkPhase: 0, attackKind: null, attackT: 0,
+      hasHit: false, hitT: 0, dashT: 0, dashCdT: 0, spikeCdT: 0, flipCdT: 0, isAI: false,
+      aiDiff: null, aiT: 0, aiPlan: null, aiBlockT: 0, ko: false, flashT: 0 }, gh.g, Game.time);
+    ctx.restore();
+  }
+}
+
 // Falling debris thrown off by a gravity flip.
 const debris = [];
 function spawnDebris(g) {
   for (let i = 0; i < 8; i++) {
-    debris.push({ x: rand(120, ARENA_W - 120), y: g === 1 ? CEIL_Y + rand(0, 60) : FLOOR_Y - rand(0, 60),
+    // Never drop debris onto a fighter: it must be visible and avoidable,
+    // so it only hurts someone who walks underneath it. (Debris falls
+    // straight down, so a clear spawn column means no hit unless the
+    // fighter moves under it.)
+    let x = rand(120, ARENA_W - 120), tries = 0;
+    while (tries < 8 && ((Game.p1 && Math.abs(x - Game.p1.x) < 100) || (Game.p2 && Math.abs(x - Game.p2.x) < 100))) {
+      x = rand(120, ARENA_W - 120); tries++;
+    }
+    debris.push({ x, y: g === 1 ? CEIL_Y + rand(0, 60) : FLOOR_Y - rand(0, 60),
       vy: 0, size: rand(8, 16), rot: rand(0, Math.PI), vr: rand(-3, 3), hit: false });
   }
 }
@@ -346,10 +387,13 @@ function startMatch(mode, diff) {
   Game.p2 = makeFighter(Object.assign({ x: 900, y: fighterRestY(1), facing: -1,
     isAI: mode === 'cpu', aiDiff: Game.diff }, P2_STYLE));
   Game.p1.wins = 0; Game.p2.wins = 0;
-  particles.length = 0; debris.length = 0;
+  particles.length = 0; debris.length = 0; dashGhosts.length = 0;
   Game.shakeT = 0; Game.slowT = 0;
   startRound(1);
   showOverlay(null);
+  // Keyboard focus belongs to the game from here on: in an iframe host the
+  // keys otherwise go to the outer page and Esc never reaches the game.
+  try { if (canvas.focus) canvas.focus(); } catch (e) {}
 }
 
 function startRound(n) {
@@ -440,7 +484,8 @@ function resolveAttack(att, def) {
     AudioSys.play('block');
     spawnParticles(def.x + def.facing * 20, def.y - 10, 6, '#a0dcff', 3, 0.35);
   } else {
-    def.hp = Math.max(0, def.hp - a.dmg);
+    const dmgMul = att.isAI ? (DIFFS[att.aiDiff].dmgMul || 1) : 1;
+    def.hp = Math.max(0, def.hp - a.dmg * dmgMul);
     def.meter = clamp(def.meter + 5, 0, 100);
     att.meter = clamp(att.meter + (att.attackKind === 'heavy' ? 14 : 8), 0, 100);
     def.state = 'hit'; def.hitT = a.stun; def.flashT = 0.18;
@@ -460,7 +505,7 @@ function tryDash(f) {
   f.state = 'dash'; f.dashT = DASH_TIME; f.dashCdT = DASH_CD;
   f.vx = f.facing * DASH_SPEED;
   AudioSys.play('dash');
-  spawnParticles(f.x, f.y + FIGHTER_HH - 6, 5, f.glow, 2, 0.3);
+  spawnParticles(f.x, f.y + FIGHTER_HH - 6, 10, f.glow, 2, 0.3);
 }
 
 function tryFlip(f) {
@@ -499,11 +544,15 @@ function aiControl(f, opp, dt) {
       f.aiPlan = Math.random() < 0.5 ? 'wait' : 'retreat';
     }
   } else {
+    // In range: attack most of the time, but leave real gaps (retreat /
+    // block / wait) so a human can react, block and punish.
     const r = Math.random();
-    if (r < 0.62) f.aiPlan = 'light';
-    else if (r < 0.82) f.aiPlan = 'heavy';
-    else if (r < 0.92) f.aiPlan = 'retreat';
-    else f.aiPlan = 'block';
+    const atk = d.atkCh;
+    if (r < atk * (1 - d.heavyShare)) f.aiPlan = 'light';
+    else if (r < atk) f.aiPlan = 'heavy';
+    else if (r < atk + (1 - atk) * 0.3) f.aiPlan = 'retreat';
+    else if (r < atk + (1 - atk) * 0.6) f.aiPlan = 'block';
+    else f.aiPlan = 'wait';
   }
 }
 
@@ -574,6 +623,9 @@ function updateFighter(f, opp, k, dt) {
   // Dash
   if (f.state === 'dash') {
     f.dashT -= dt;
+    dashGhosts.push({ x: f.x, y: f.y, facing: f.facing, color: f.color, dark: f.dark,
+      glow: f.glow, crest: f.crest, g: Game.gravity, life: 0.3, maxLife: 0.3 });
+    if (dashGhosts.length > 48) dashGhosts.shift();
     if (f.dashT <= 0) { f.state = 'idle'; f.vx = 0; }
   }
 
@@ -643,14 +695,20 @@ function updateFighter(f, opp, k, dt) {
     f.x += push; opp.x -= push;
     f.x = clamp(f.x, 40, ARENA_W - 40); opp.x = clamp(opp.x, 40, ARENA_W - 40);
   }
-  // Spike strips on the current ground.
-  if (f.spikeCdT <= 0 && f.dashT <= 0) {
+  // Spike strips on the current ground. Only a fighter standing on a strip
+  // takes damage, and the hit knocks them clean off it: the movement input
+  // would otherwise overwrite the knockback velocity and leave them
+  // standing on the spikes taking a hit every 0.9s.
+  if (f.spikeCdT <= 0 && f.dashT <= 0 && f.grounded) {
     for (const s of SPIKES) {
       if (f.x > s.x0 && f.x < s.x1) {
         const onSpikes = (g === 1 && f.y > FLOOR_Y - FIGHTER_HH - 4) || (g === -1 && f.y < CEIL_Y + FIGHTER_HH + 4);
         if (onSpikes) {
           f.hp = Math.max(0, f.hp - SPIKE_DMG);
           f.spikeCdT = SPIKE_CD;
+          const mid = (s.x0 + s.x1) / 2;
+          f.x = f.x < mid ? s.x0 - FIGHTER_HW - 2 : s.x1 + FIGHTER_HW + 2;
+          f.x = clamp(f.x, 40, ARENA_W - 40);
           f.vx = (f.x < ARENA_W / 2 ? 1 : -1) * 6;
           AudioSys.play('spike');
           spawnParticles(f.x, f.y, 8, '#ff5a5a', 3, 0.4);
@@ -699,6 +757,7 @@ function updateFight(dt) {
   updateFighter(Game.p2, Game.p1, P2_KEYS, dt);
   updateDebris(dt, Game.gravity);
   updateParticles(dt);
+  updateDashGhosts(dt);
   if (Game.slowT > 0) Game.slowT -= dt;
 }
 
@@ -901,6 +960,7 @@ function render(time) {
   drawBackground(time);
   drawArena();
   drawDebris(ctx);
+  drawDashGhosts(ctx);
   if (Game.p1 && Game.p2 && Game.state !== 'menu' && Game.state !== 'howto') {
     drawFighter(ctx, Game.p1, Game.gravity, time);
     drawFighter(ctx, Game.p2, Game.gravity, time);
@@ -946,6 +1006,7 @@ function tick(t) {
     }
   } else {
     updateParticles(dt);
+    updateDashGhosts(dt);
   }
   // menu keyboard navigation
   if (Game.state === 'menu') {
@@ -1055,4 +1116,4 @@ showOverlay('menu');
 requestAnimationFrame(tick);
 
 // Small debug/test hook (harmless in production).
-window.__gc = { Game, startMatch, updateFight, flipGravity, version: '0.1.0' };
+window.__gc = { Game, startMatch, updateFight, flipGravity, dashGhosts, version: '0.1.0' };
