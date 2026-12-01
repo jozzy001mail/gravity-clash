@@ -140,7 +140,7 @@ function makeFighter(cfg) {
     state: 'idle', stateT: 0, walkPhase: 0,
     attackKind: null, attackT: 0, hasHit: false,
     hitT: 0, dashT: 0, dashCdT: 0, spikeCdT: 0, flipCdT: 0,
-    isAI: !!cfg.isAI, aiDiff: cfg.aiDiff || null, aiT: 0, aiPlan: null,
+    isAI: !!cfg.isAI, aiDiff: cfg.aiDiff || null, aiT: 0, aiPlan: null, aiBlockT: 0,
     ko: false, flashT: 0
   };
 }
@@ -155,7 +155,7 @@ function resetFighter(f, x, facing, g) {
   f.hp = 100; f.meter = 0; f.grounded = true; f.blocking = false;
   f.state = 'idle'; f.stateT = 0; f.attackKind = null; f.attackT = 0; f.hasHit = false;
   f.hitT = 0; f.dashT = 0; f.dashCdT = 0; f.spikeCdT = 0; f.flipCdT = 0;
-  f.ko = false; f.flashT = 0; f.aiT = 0; f.aiPlan = null;
+  f.ko = false; f.flashT = 0; f.aiT = 0; f.aiPlan = null; f.aiBlockT = 0;
 }
 
 // Draw one fighter. Local space: +x is facing direction, +y is "down"
@@ -313,6 +313,7 @@ const Game = {
   gravity: 1,              // +1 down, -1 up
   flipTimer: AUTO_FLIP_EVERY,
   flipWarned: false,
+  flipCdT: 0,              // global cooldown after any flip (no instant re-flip)
   round: 1,
   roundT: ROUND_TIME,
   banner: null, bannerT: 0,
@@ -357,6 +358,7 @@ function startRound(n) {
   Game.flipTimer = AUTO_FLIP_EVERY;
   Game.flipWarned = false;
   Game.gravity = 1;
+  Game.slowT = 0; // a KO slow-mo must never bleed into the next round
   resetFighter(Game.p1, 380, 1, 1);
   resetFighter(Game.p2, 900, -1, 1);
   Game.state = 'intro';
@@ -368,6 +370,7 @@ function startRound(n) {
 }
 
 function endRound(winner) {
+  if (Game.state !== 'fight') return; // one round end per frame: no double KO
   const loser = winner === Game.p1 ? Game.p2 : Game.p1;
   winner.wins++;
   loser.ko = true; loser.state = 'ko'; loser.hp = 0;
@@ -393,6 +396,7 @@ function flipGravity(byPlayer) {
   Game.gravity *= -1;
   Game.flipTimer = AUTO_FLIP_EVERY;
   Game.flipWarned = false;
+  Game.flipCdT = 1.5;
   Game.shakeMag = 6; Game.shakeT = 0.35;
   spawnDebris(Game.gravity);
   AudioSys.play('flip');
@@ -407,6 +411,7 @@ function flipGravity(byPlayer) {
 function tryAttack(f, kind) {
   if (f.state === 'attack' || f.state === 'hit' || f.ko) return;
   if (!f.grounded && f.state !== 'jump') return;
+  f.blocking = false; // you cannot attack while still blocking
   f.state = 'attack'; f.attackKind = kind; f.attackT = 0; f.hasHit = false;
   f.vx = 0;
 }
@@ -451,6 +456,7 @@ function resolveAttack(att, def) {
 
 function tryDash(f) {
   if (f.dashCdT > 0 || f.state === 'attack' || f.state === 'hit' || f.ko) return;
+  f.blocking = false; // you cannot dash while still blocking
   f.state = 'dash'; f.dashT = DASH_TIME; f.dashCdT = DASH_CD;
   f.vx = f.facing * DASH_SPEED;
   AudioSys.play('dash');
@@ -458,7 +464,7 @@ function tryDash(f) {
 }
 
 function tryFlip(f) {
-  if (f.meter < 100 || f.flipCdT > 0 || f.ko) return;
+  if (f.meter < 100 || f.flipCdT > 0 || Game.flipCdT > 0 || f.ko) return;
   f.meter = 0; f.flipCdT = 1.0;
   flipGravity(f);
 }
@@ -471,6 +477,15 @@ function aiControl(f, opp, dt) {
   f.aiT = d.tick;
   if (f.state === 'hit' || f.state === 'attack' || f.ko) return;
   const dist = Math.abs(opp.x - f.x);
+  // Never stand on spikes: jump out or back off.
+  if (f.grounded) {
+    for (const s of SPIKES) {
+      if (f.x > s.x0 - 10 && f.x < s.x1 + 10) {
+        f.aiPlan = Math.random() < 0.6 ? 'jump' : 'retreat';
+        return;
+      }
+    }
+  }
   const oppAttacking = opp.state === 'attack' && opp.attackT < ATTACKS[opp.attackKind].startup + ATTACKS[opp.attackKind].active;
   // Block an incoming attack.
   if (oppAttacking && dist < 110 && Math.random() < d.blockCh) { f.aiPlan = 'block'; return; }
@@ -516,10 +531,18 @@ function aiAct(f, opp, dt) {
     f.aiPlan = null;
   } else if (plan === 'block') {
     f.blocking = true; f.state = 'block';
+    f.aiBlockT = 0.3 + Math.random() * 0.25; // hold the guard long enough to matter
     f.aiPlan = 'blockHold';
   } else if (plan === 'blockHold') {
     f.blocking = true;
-    if (Math.random() < 0.25) { f.blocking = false; f.aiPlan = null; }
+    f.aiBlockT -= dt;
+    if (f.aiBlockT <= 0) { f.blocking = false; f.aiPlan = null; }
+  } else if (plan === 'jump') {
+    if (f.grounded) {
+      f.vy = -Game.gravity * JUMP_SPEED; f.grounded = false; f.state = 'jump';
+      AudioSys.play('jump');
+    }
+    f.aiPlan = null;
   } else if (plan === 'wait') {
     f.vx = 0;
     f.aiPlan = null;
@@ -538,6 +561,7 @@ function updateFighter(f, opp, k, dt) {
   // Hitstun
   if (f.state === 'hit') {
     f.hitT -= dt;
+    f.vx *= Math.pow(0.5, dt * 8); // knockback decays: a heavy hit no longer slides ~260px
     if (f.hitT <= 0) f.state = 'idle';
   }
   // Attack progression
@@ -584,6 +608,11 @@ function updateFighter(f, opp, k, dt) {
   }
   if (f.state === 'walk' && !f.isAI) f.walkPhase += dt * 14;
   if (f.state === 'walk' && f.isAI) f.walkPhase += dt * 12;
+
+  // Neutral fighters face the opponent: no whiffed attacks after crossing over.
+  if (f.state === 'idle' && f.grounded && !f.ko) {
+    f.facing = opp.x >= f.x ? 1 : -1;
+  }
 
   // Physics
   const g = Game.gravity;
@@ -648,6 +677,7 @@ function updateFighter(f, opp, k, dt) {
 function updateFight(dt) {
   // Automatic gravity flip countdown.
   Game.flipTimer -= dt;
+  Game.flipCdT = Math.max(0, Game.flipCdT - dt);
   if (Game.flipTimer <= 1 && !Game.flipWarned) {
     Game.flipWarned = true;
     AudioSys.play('flipWarn');
