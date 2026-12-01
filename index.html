@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gravity Clash</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="game" width="1280" height="720"></canvas>
+
+<div id="menu" class="overlay">
+  <h1>GRAVITY <span class="accent">CLASH</span></h1>
+  <p class="tagline">A 2D arena fighter where gravity flips mid-fight.<br>First to 3 rounds wins.</p>
+  <div class="menu-buttons">
+    <button type="button" data-mode="cpu" data-diff="easy">Vs CPU — Easy</button>
+    <button type="button" data-mode="cpu" data-diff="normal">Vs CPU — Normal</button>
+    <button type="button" data-mode="cpu" data-diff="hard">Vs CPU — Hard</button>
+    <button type="button" data-mode="pvp">2 Players — Same Keyboard</button>
+    <button type="button" id="howtoBtn">How to Play</button>
+    <button type="button" id="soundBtn">Sound: On</button>
+  </div>
+  <p class="hint">Keyboard: arrows / Enter to choose &nbsp;•&nbsp; M mute &nbsp;•&nbsp; Esc pause</p>
+</div>
+
+<div id="howto" class="overlay hidden">
+  <h2>How to Play</h2>
+  <table class="controls">
+    <tr><th></th><th>Player 1 — NOVA</th><th>Player 2 — VOLT</th></tr>
+    <tr><td>Move</td><td>A / D</td><td>Left / Right arrows</td></tr>
+    <tr><td>Jump</td><td>W</td><td>Up arrow</td></tr>
+    <tr><td>Block</td><td>S (hold)</td><td>Down arrow (hold)</td></tr>
+    <tr><td>Light attack</td><td>F</td><td>K</td></tr>
+    <tr><td>Heavy attack</td><td>G</td><td>L</td></tr>
+    <tr><td>Dash</td><td>Space</td><td>Right Shift</td></tr>
+    <tr><td>Gravity flip (full meter)</td><td>E</td><td>Period (.)</td></tr>
+  </table>
+  <p class="rules">Gravity flips on its own every 8 seconds — the floor becomes the ceiling. Spikes on the edges hurt whoever touches them. Your meter fills when you hit, get hit, or block; spend a full meter to flip gravity yourself. Win a round by emptying the other fighter's health, or by having more health when the 60-second clock runs out. First to 3 rounds takes the match.</p>
+  <button type="button" id="howtoBack">Back</button>
+</div>
+
+<div id="pause" class="overlay hidden">
+  <h2>Paused</h2>
+  <div class="menu-buttons">
+    <button type="button" id="resumeBtn">Resume</button>
+    <button type="button" id="quitBtn">Quit to Menu</button>
+  </div>
+</div>
+
+<div id="matchEnd" class="overlay hidden">
+  <h2 id="winnerText">NOVA WINS</h2>
+  <p id="matchScore" class="tagline"></p>
+  <div class="menu-buttons">
+    <button type="button" id="rematchBtn">Rematch</button>
+    <button type="button" id="menuBtn">Main Menu</button>
+  </div>
+</div>
+
+<div id="toast" class="hidden"></div>
+
+<script src="game.js"></script>
+</body>
+</html>
